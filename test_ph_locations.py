@@ -147,14 +147,12 @@ class PhilippineSites(unittest.TestCase):
         self.assertFalse(clearly_non_ph("Lot7 Blk9 Singapore St., Sunshine Valley, Bacolod City"))
         self.assertTrue(clearly_non_ph("Korea / Cebu"))
 
-    def test_upload_window_runs_through_3am(self):
+    def test_upload_runs_every_hour(self):
         def at(hour):
             return in_upload_window(datetime(2026, 11, 4, hour, 30, tzinfo=MANILA))
 
-        for hour in (8, 12, 23, 0, 1, 2, 3):
+        for hour in range(24):
             self.assertTrue(at(hour), hour)
-        for hour in (4, 5, 6, 7):
-            self.assertFalse(at(hour), hour)
 
 
 if __name__ == "__main__":

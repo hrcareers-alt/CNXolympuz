@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sys
 import time
 import uuid
@@ -15,6 +16,10 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+# Unattended runs have no one to interrupt a stuck SSL read. 90 seconds matches
+# the manual resume wrapper. Set this before Playwright opens its own sockets.
+socket.setdefaulttimeout(90)
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
@@ -101,6 +106,25 @@ def joined_location(row: list[str], indexes: list[int]) -> str:
     return " | ".join(parts)
 
 
+def portal_phone(phone: str) -> str:
+    """Philippine mobile for the portal: 11 digits starting with 09, like 09123456789.
+
+    Sheet cells stay as entered. Only the number in the upload payload is rewritten.
+    """
+    digits = "".join(character for character in str(phone or "") if character.isdigit())
+    if digits.startswith("63") and len(digits) > 11:
+        digits = digits[2:]
+    if digits.startswith("0"):
+        digits = digits[1:]
+    if len(digits) > 10:
+        digits = digits[-10:]
+    if len(digits) < 10:
+        digits = digits.rjust(10, "0")
+    if not digits.startswith("9"):
+        digits = "9" + digits[-9:]
+    return "0" + digits
+
+
 def placeholder_phone(email: str) -> str:
     """Philippine mobile for a row that has no usable number. Stable for the same email."""
     digest = hashlib.sha256(email.strip().lower().encode()).digest()
@@ -119,7 +143,7 @@ def col_letter(n: int) -> str:
 
 def norm_location(value: str) -> str:
     text = str(value or "").lower().replace("ñ", "n").replace("\u5e3d", "n").replace("ã±", "n")
-    for char in ",./()-":
+    for char in ",./()-;:":
         text = text.replace(char, " ")
     return " ".join(text.split())
 
@@ -129,6 +153,7 @@ NON_PH_WORDS = [
     "dubai", "uae", "canada", "australia", "united kingdom", "uk",
     "japan", "korea", "vietnam", "thailand", "indonesia", "hong kong",
     "liberia", "nigeria", "afghanistan", "houston", "kuala lumpur",
+    "lethbridge", "alberta", "viet nam", "ethiopia", "addis ababa",
 ]
 
 
@@ -448,11 +473,16 @@ def upload_all(items: list[dict], limit: int | None):
             password = os.getenv("TALKPUSH_PASSWORD")
             if not password:
                 raise SystemExit("TALKPUSH_PASSWORD is not set. Add it as a secret.")
-            print(f"LOGIN {LOGIN_EMAIL}", flush=True)
+            print("LOGIN", flush=True)
             last_error = None
             for attempt in range(4):
                 try:
                     page.goto("https://agencyportaltalkpush.replit.app/login", wait_until="domcontentloaded", timeout=60000)
+                    # A live session is sent back to the candidate list. The email field
+                    # on that page is the hidden add-candidate form, so filling it times out.
+                    if "/candidates" in page.url:
+                        return
+                    page.locator('input[type="email"]').wait_for(state="visible", timeout=20000)
                     page.fill('input[type="email"]', LOGIN_EMAIL)
                     page.fill('input[type="password"]', password)
                     page.click('button[type="submit"]', timeout=60000)
@@ -516,7 +546,7 @@ def upload_all(items: list[dict], limit: int | None):
                 "lastName": last_name,
                 "email": item["email"],
                 "countryCode": "+63",
-                "phoneNumber": item["phone"].lstrip("0"),
+                "phoneNumber": portal_phone(item["phone"]),
                 "aadhaarNumber": None,
                 "campaign": item["campaign"],
                 "campaignId": item["campaign_id"],
@@ -568,9 +598,8 @@ def upload_all(items: list[dict], limit: int | None):
 
 
 def in_upload_window(now: datetime | None = None) -> bool:
-    """True from 8:00 AM through 3:59 AM Philippine time. Quiet hours are 4:00–7:59 AM."""
-    current = now or datetime.now(MANILA)
-    return current.hour >= 8 or current.hour <= 3
+    """Every hour uploads. There is no daily quiet window."""
+    return True
 
 
 def acquire_run_lock(client):
@@ -620,9 +649,6 @@ def release_run_lock(lock) -> None:
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "plan"
-    if mode == "upload" and os.getenv("CNX_FORCE") != "1" and not in_upload_window():
-        print("Outside 8:00 AM–3:59 AM Philippine time. Skipping.", flush=True)
-        return
     client = get_client()
     lock = None
     if mode == "upload":
