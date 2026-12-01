@@ -598,9 +598,8 @@ def upload_all(items: list[dict], limit: int | None):
 
 
 def in_upload_window(now: datetime | None = None) -> bool:
-    """True from 8:00 AM through 3:59 AM Philippine time. Quiet hours are 4:00–7:59 AM."""
-    current = now or datetime.now(MANILA)
-    return current.hour >= 8 or current.hour <= 3
+    """Every hour uploads. There is no daily quiet window."""
+    return True
 
 
 def acquire_run_lock(client):
@@ -650,9 +649,6 @@ def release_run_lock(lock) -> None:
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "plan"
-    if mode == "upload" and os.getenv("CNX_FORCE") != "1" and not in_upload_window():
-        print("Outside 8:00 AM–3:59 AM Philippine time. Skipping.", flush=True)
-        return
     client = get_client()
     lock = None
     if mode == "upload":
